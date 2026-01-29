@@ -10,14 +10,13 @@ from qgis.PyQt.QtWidgets import (
     QGroupBox, QLabel, QComboBox, QCheckBox, QPushButton,
     QMessageBox, QSlider, QSpinBox
 )
-from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtCore import Qt, QUrl
+from qgis.PyQt.QtNetwork import QNetworkRequest
 from qgis.core import (
     QgsProject, QgsVectorLayer, QgsRasterLayer,
     QgsCoordinateReferenceSystem, QgsCoordinateTransform,
     QgsMessageLog, Qgis, QgsBlockingNetworkRequest
 )
-from qgis.PyQt.QtNetwork import QNetworkRequest
-from qgis.PyQt.QtCore import QUrl
 
 from ..core import DataSourceManager, ForestDataLoader
 
