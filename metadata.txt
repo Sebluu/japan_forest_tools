@@ -2,7 +2,7 @@
 name=Japan Forest Tools
 qgisMinimumVersion=3.34
 description=Download and visualize Japanese forest open data (Forest Agency tree species, DEM, CS relief map, prefectural forest planning maps, OSM forest roads). 日本の森林オープンデータ（林野庁樹種ポリゴン・DEM・CS立体図、都道府県森林計画図、OSM林道）のダウンロード・可視化ツール。
-version=1.0.0
+version=1.0.1
 author=link-field
 email=saito@link-field.jp
 
@@ -39,7 +39,10 @@ deprecated=False
 hasProcessingProvider=no
 server=False
 
-changelog=Version 1.0.0 (2026-01-29):
+changelog=Version 1.0.1 (2026-01-29):
+    - Use QgsNetworkAccessManager for proxy support
+    - Clean up for official plugin repository submission
+    Version 1.0.0 (2026-01-29):
     - Initial release
     - Forest Agency open data download (tree species, DEM, CS relief map, slope)
     - National land information (national forest, forest area)
