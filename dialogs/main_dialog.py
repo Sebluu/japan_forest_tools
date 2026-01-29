@@ -4,8 +4,6 @@ Japan Forest Tools - Main Dialog
 """
 
 import json
-import urllib.request
-from urllib.error import URLError
 
 from qgis.PyQt.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QTabWidget, QWidget,
@@ -16,8 +14,10 @@ from qgis.PyQt.QtCore import Qt
 from qgis.core import (
     QgsProject, QgsVectorLayer, QgsRasterLayer,
     QgsCoordinateReferenceSystem, QgsCoordinateTransform,
-    QgsMessageLog, Qgis
+    QgsMessageLog, Qgis, QgsBlockingNetworkRequest
 )
+from qgis.PyQt.QtNetwork import QNetworkRequest
+from qgis.PyQt.QtCore import QUrl
 
 from ..core import DataSourceManager, ForestDataLoader
 
@@ -735,8 +735,15 @@ class MainDialog(QDialog):
         log_info(f"逆ジオコーディング: {url}")
 
         try:
-            with urllib.request.urlopen(url, timeout=10) as response:
-                data = json.loads(response.read().decode('utf-8'))
+            req = QNetworkRequest(QUrl(url))
+            blocker = QgsBlockingNetworkRequest()
+            err = blocker.get(req, forceRefresh=True)
+            if err != QgsBlockingNetworkRequest.NoError:
+                log_error(f"逆ジオコーディング ネットワークエラー: {blocker.errorMessage()}")
+                return None
+
+            content = bytes(blocker.reply().content())
+            data = json.loads(content.decode('utf-8'))
 
             results = data.get('results')
             if not results:
@@ -751,10 +758,8 @@ class MainDialog(QDialog):
             pref_code = muni_cd[:2]
             pref_name = self.data_manager.get_prefecture_name(pref_code)
 
-            # Get location name (市町村名)
-            lv01_nm = results.get('lv01Nm', '')  # 都道府県名
-            lv02_nm = results.get('lv02Nm', '')  # 市区町村名
-            lv03_nm = results.get('lv03Nm', '')  # 町丁目名
+            lv02_nm = results.get('lv02Nm', '')
+            lv03_nm = results.get('lv03Nm', '')
 
             location_name = ''
             if lv02_nm:
@@ -771,9 +776,6 @@ class MainDialog(QDialog):
                 'muni_code': muni_cd,
             }
 
-        except urllib.error.URLError as e:
-            log_error(f"逆ジオコーディング ネットワークエラー: {str(e)}")
-            return None
         except Exception as e:
             log_error(f"逆ジオコーディングエラー: {str(e)}")
             return None
@@ -1167,13 +1169,19 @@ class MainDialog(QDialog):
             overpass_url = "https://overpass-api.de/api/interpreter"
             log_info(f"OSMデータ取得: bbox={bbox}, types={highway_types}")
 
-            request = urllib.request.Request(
-                overpass_url,
-                data=query.encode('utf-8'),
-                headers={'User-Agent': 'QGIS Japan Forest Tools/1.0'}
-            )
-            with urllib.request.urlopen(request, timeout=120) as response:
-                data = json.loads(response.read().decode('utf-8'))
+            req = QNetworkRequest(QUrl(overpass_url))
+            req.setRawHeader(b'User-Agent', b'QGIS Japan Forest Tools/1.0')
+            req.setHeader(QNetworkRequest.ContentTypeHeader, 'application/x-www-form-urlencoded')
+
+            blocker = QgsBlockingNetworkRequest()
+            err = blocker.post(req, query.encode('utf-8'), forceRefresh=True)
+
+            if err != QgsBlockingNetworkRequest.NoError:
+                QMessageBox.warning(self, "取得失敗", f"ネットワークエラー:\n{blocker.errorMessage()}")
+                return
+
+            content = bytes(blocker.reply().content())
+            data = json.loads(content.decode('utf-8'))
 
             layer = self._create_osm_layer(data, highway_types)
 
@@ -1187,8 +1195,6 @@ class MainDialog(QDialog):
             else:
                 QMessageBox.warning(self, "取得失敗", "OSMデータの取得に失敗しました。")
 
-        except URLError as e:
-            QMessageBox.warning(self, "取得失敗", f"ネットワークエラー:\n{e.reason}")
         except Exception as e:
             QMessageBox.warning(self, "取得失敗", f"エラー:\n{str(e)}")
 

@@ -4,14 +4,15 @@ Japan Forest Tools - Forest Data Loader
 """
 
 import os
+import json
 import shutil
 import zipfile
 import tempfile
 from typing import Optional, List
-from urllib.request import urlopen, Request
-from urllib.error import URLError, HTTPError
 
-from qgis.core import QgsMessageLog, Qgis
+from qgis.core import QgsMessageLog, Qgis, QgsBlockingNetworkRequest, QgsNetworkAccessManager
+from qgis.PyQt.QtNetwork import QNetworkRequest
+from qgis.PyQt.QtCore import QUrl, QEventLoop
 
 DEBUG_LOG = False
 
@@ -206,6 +207,74 @@ class ForestDataLoader:
         except:
             pass
 
+    def _make_request(self, url: str) -> QNetworkRequest:
+        """Create a QNetworkRequest with User-Agent header."""
+        req = QNetworkRequest(QUrl(url))
+        req.setRawHeader(b'User-Agent', self.USER_AGENT.encode())
+        return req
+
+    def _fetch_bytes(self, url: str) -> Optional[bytes]:
+        """Fetch URL content as bytes using QgsBlockingNetworkRequest."""
+        req = self._make_request(url)
+        blocker = QgsBlockingNetworkRequest()
+        err = blocker.get(req, forceRefresh=True)
+        if err != QgsBlockingNetworkRequest.NoError:
+            self.last_error = blocker.errorMessage()
+            log_error(f"ネットワークエラー: {self.last_error} ({url})")
+            return None
+        return bytes(blocker.reply().content())
+
+    def _fetch_json(self, url: str) -> Optional[dict]:
+        """Fetch JSON from URL using QgsBlockingNetworkRequest."""
+        data = self._fetch_bytes(url)
+        if data is None:
+            return None
+        try:
+            return json.loads(data.decode('utf-8'))
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            self.last_error = f"JSONパースエラー: {e}"
+            log_error(self.last_error)
+            return None
+
+    def _download_to_path(self, url: str, file_path: str,
+                          progress_prefix: str = "") -> int:
+        """Download URL to file using QgsNetworkAccessManager with progress.
+
+        Returns bytes downloaded, or 0 on failure.
+        """
+        nam = QgsNetworkAccessManager.instance()
+        req = self._make_request(url)
+        reply = nam.get(req)
+
+        loop = QEventLoop()
+        reply.finished.connect(loop.quit)
+
+        if self.progress_callback and progress_prefix:
+            def on_progress(received, total):
+                mb = received / (1024 * 1024)
+                if total > 0:
+                    pct = received * 100 // total
+                    self._report_progress(f"{progress_prefix} {mb:.1f}MB ({pct}%)")
+                else:
+                    self._report_progress(f"{progress_prefix} {mb:.1f}MB")
+            reply.downloadProgress.connect(on_progress)
+
+        loop.exec_()
+
+        if reply.error():
+            self.last_error = reply.errorString()
+            log_error(f"ダウンロードエラー: {self.last_error} ({url})")
+            reply.deleteLater()
+            return 0
+
+        data = reply.readAll()
+        reply.deleteLater()
+
+        with open(file_path, 'wb') as f:
+            f.write(bytes(data))
+
+        return len(data)
+
     def get_gpkg_regions(self, pref_code: str) -> list:
         """Get list of available GeoPackage regions for a prefecture.
 
@@ -229,58 +298,38 @@ class ForestDataLoader:
         api_url = f"{self.CKAN_SHOW_URL}?id={dataset_id}"
         log_info(f"CKAN API呼び出し (森林計画区一覧): {api_url}")
 
-        try:
-            request = Request(api_url, headers={'User-Agent': self.USER_AGENT})
-            response = urlopen(request, timeout=30)
-            data = json.loads(response.read().decode('utf-8'))
+        data = self._fetch_json(api_url)
+        if data is None:
+            return []
 
-            if not data.get('success'):
-                self.last_error = "CKAN APIエラー"
-                return []
+        if not data.get('success'):
+            self.last_error = "CKAN APIエラー"
+            return []
 
-            resources = data.get('result', {}).get('resources', [])
-            regions = []
+        resources = data.get('result', {}).get('resources', [])
+        regions = []
 
-            for resource in resources:
-                url = resource.get('url', '')
-                name = resource.get('name', '')
-                fmt = resource.get('format', '').lower()
+        for resource in resources:
+            url = resource.get('url', '')
+            name = resource.get('name', '')
 
-                # Only include direct GeoPackage files
-                if url and url.endswith('.gpkg'):
-                    # Try to get file size
-                    size_bytes = resource.get('size', 0)
-                    if size_bytes:
-                        size_mb = size_bytes / (1024 * 1024)
-                    else:
-                        size_mb = 0
+            # Only include direct GeoPackage files
+            if url and url.endswith('.gpkg'):
+                size_bytes = resource.get('size', 0)
+                size_mb = size_bytes / (1024 * 1024) if size_bytes else 0
 
-                    # Clean up name for display
-                    display_name = name
-                    if not display_name:
-                        # Extract from filename
-                        display_name = url.split('/')[-1].replace('.gpkg', '')
+                display_name = name
+                if not display_name:
+                    display_name = url.split('/')[-1].replace('.gpkg', '')
 
-                    regions.append({
-                        'name': display_name,
-                        'url': url,
-                        'size_mb': size_mb
-                    })
+                regions.append({
+                    'name': display_name,
+                    'url': url,
+                    'size_mb': size_mb
+                })
 
-            log_info(f"GeoPackage一覧取得: {len(regions)}件")
-            return regions
-
-        except HTTPError as e:
-            self.last_error = f"HTTPエラー: {e.code}"
-            log_error(f"HTTPエラー {e.code}: {api_url}")
-        except URLError as e:
-            self.last_error = f"ネットワークエラー: {e.reason}"
-            log_error(f"URLエラー: {e.reason}")
-        except Exception as e:
-            self.last_error = str(e)
-            log_error(f"エラー: {str(e)}")
-
-        return []
+        log_info(f"GeoPackage一覧取得: {len(regions)}件")
+        return regions
 
     def download_kokudo_data(self, data_type: str, pref_code: str, extent=None):
         """
@@ -350,17 +399,6 @@ class ForestDataLoader:
                             if layer:
                                 QgsProject.instance().addMapLayer(layer)
                                 return layer
-            except HTTPError as e:
-                log_error(f"HTTPエラー {e.code}: {url}")
-                if e.code == 404:
-                    continue
-                else:
-                    self.last_error = f"HTTPエラー: {e.code}"
-                    break
-            except URLError as e:
-                log_error(f"URLエラー: {e.reason} - {url}")
-                self.last_error = f"ネットワークエラー: {e.reason}"
-                continue
             except Exception as e:
                 log_error(f"エラー: {str(e)} - {url}")
                 self.last_error = str(e)
@@ -435,10 +473,6 @@ class ForestDataLoader:
                     else:
                         self.last_error = "ZIPファイルにShapefileが含まれていません"
                         return None
-            except HTTPError as e:
-                self.last_error = f"HTTPエラー: {e.code}"
-                log_error(self.last_error)
-                return None
             except Exception as e:
                 self.last_error = str(e)
                 log_error(f"エラー: {self.last_error}")
@@ -1346,39 +1380,16 @@ class ForestDataLoader:
 
             try:
                 # Download to temp file with progress
-                request = Request(url, headers={'User-Agent': self.USER_AGENT})
-                response = urlopen(request, timeout=60)
-
-                # Get content length if available
-                content_length = response.headers.get('Content-Length')
-                total_size = int(content_length) if content_length else None
-
-                # Save to temp file
                 fd, temp_path = tempfile.mkstemp(suffix='.gpkg')
+                os.close(fd)
                 try:
-                    downloaded = 0
-                    last_progress_update = 0
-                    with os.fdopen(fd, 'wb') as f:
-                        while True:
-                            chunk = response.read(8192)
-                            if not chunk:
-                                break
-                            f.write(chunk)
-                            downloaded += len(chunk)
-
-                            # Update progress and process events every 50KB
-                            if downloaded - last_progress_update >= 50 * 1024:
-                                last_progress_update = downloaded
-                                size_mb = downloaded / (1024 * 1024)
-                                if total_size:
-                                    percent = (downloaded * 100) // total_size
-                                    self._report_progress(
-                                        f"樹種ポリゴン: ダウンロード中 ({i+1}/{total_files}) {size_mb:.1f}MB ({percent}%)"
-                                    )
-                                else:
-                                    self._report_progress(
-                                        f"樹種ポリゴン: ダウンロード中 ({i+1}/{total_files}) {size_mb:.1f}MB"
-                                    )
+                    downloaded = self._download_to_path(
+                        url, temp_path,
+                        progress_prefix=f"樹種ポリゴン: ダウンロード中 ({i+1}/{total_files})"
+                    )
+                    if downloaded == 0:
+                        log_error(f"ダウンロード失敗: {url}")
+                        continue
 
                     self._report_progress(f"樹種ポリゴン: 読み込み中 ({i+1}/{total_files})...")
 
@@ -1549,8 +1560,6 @@ class ForestDataLoader:
             selected_urls: Optional list of specific GeoPackage URLs to download.
                           If provided, only these URLs will be downloaded.
         """
-        import json
-        from urllib.parse import quote
         from qgis.core import QgsVectorLayer, QgsProject
 
         log_info(f"樹種ポリゴン取得開始: pref={pref_code}")
@@ -1581,9 +1590,9 @@ class ForestDataLoader:
         log_info(f"CKAN API呼び出し: {api_url}")
 
         try:
-            request = Request(api_url, headers={'User-Agent': self.USER_AGENT})
-            response = urlopen(request, timeout=30)
-            data = json.loads(response.read().decode('utf-8'))
+            data = self._fetch_json(api_url)
+            if data is None:
+                return None
 
             if not data.get('success'):
                 self.last_error = "CKAN APIエラー"
@@ -1738,15 +1747,6 @@ class ForestDataLoader:
                     self.last_error = "レイヤの読み込みに失敗しました"
                     log_error(f"無効なレイヤ: {file_path}")
 
-        except HTTPError as e:
-            log_error(f"HTTPエラー {e.code}: {api_url}")
-            self.last_error = f"HTTPエラー: {e.code}"
-        except URLError as e:
-            log_error(f"URLエラー: {e.reason}")
-            self.last_error = f"ネットワークエラー: {e.reason}"
-        except json.JSONDecodeError as e:
-            log_error(f"JSONパースエラー: {str(e)}")
-            self.last_error = "APIレスポンスの解析に失敗しました"
         except Exception as e:
             log_error(f"エラー: {str(e)}")
             self.last_error = str(e)
@@ -1965,16 +1965,15 @@ class ForestDataLoader:
     def _search_ckan_dataset(self, query: str, pref_name_jp: str,
                               pref_name_en: str) -> Optional[str]:
         """Search CKAN for a dataset matching the query."""
-        import json
         from urllib.parse import quote
 
         search_url = f"{self.CKAN_SEARCH_URL}?q={quote(query)}&rows=20"
         log_info(f"CKAN検索: {search_url}")
 
         try:
-            request = Request(search_url, headers={'User-Agent': self.USER_AGENT})
-            response = urlopen(request, timeout=30)
-            data = json.loads(response.read().decode('utf-8'))
+            data = self._fetch_json(search_url)
+            if data is None:
+                return None
 
             if not data.get('success'):
                 log_error("CKAN検索失敗")
@@ -2066,16 +2065,12 @@ class ForestDataLoader:
 
     def _apply_style_from_json(self, layer, style_url: str) -> bool:
         """Apply Mapbox GL style from JSON URL."""
-        import json
-
         log_info(f"スタイルJSON読み込み: {style_url}")
 
         try:
-            request = Request(style_url, headers={'User-Agent': self.USER_AGENT})
-            response = urlopen(request, timeout=30)
-            content = response.read().decode('utf-8')
-            log_info(f"スタイルJSON取得成功: {len(content)} bytes")
-            style_data = json.loads(content)
+            style_data = self._fetch_json(style_url)
+            if style_data is None:
+                return False
 
             # Parse Mapbox GL style and convert to QGIS style
             layers = style_data.get('layers', [])
@@ -2499,19 +2494,10 @@ class ForestDataLoader:
 
         file_path = os.path.join(cache_subdir, f"{data_type}_{pref_code}{ext}")
 
-        request = Request(url, headers={'User-Agent': self.USER_AGENT})
-        response = urlopen(request, timeout=300)  # 5 minutes timeout for large files
+        total = self._download_to_path(url, file_path, progress_prefix="ダウンロード中:")
+        if total == 0:
+            return None
 
-        total = 0
-        with open(file_path, 'wb') as f:
-            while True:
-                chunk = response.read(8192)
-                if not chunk:
-                    break
-                f.write(chunk)
-                total += len(chunk)
-
-        # Convert to readable size
         if total > 1024 * 1024:
             size_str = f"{total / (1024 * 1024):.1f} MB"
         elif total > 1024:
@@ -2533,19 +2519,14 @@ class ForestDataLoader:
     def _download_file(self, url: str) -> Optional[str]:
         """Download file from URL."""
         log_info(f"ファイルダウンロード中: {url}")
-        request = Request(url, headers={'User-Agent': self.USER_AGENT})
-        response = urlopen(request, timeout=60)
-
         fd, temp_path = tempfile.mkstemp(suffix='.zip')
+        os.close(fd)
         try:
-            with os.fdopen(fd, 'wb') as f:
-                total = 0
-                while True:
-                    chunk = response.read(8192)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    total += len(chunk)
+            total = self._download_to_path(url, temp_path, progress_prefix="ダウンロード中:")
+            if total == 0:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+                return None
             log_info(f"ダウンロード完了: {total} bytes")
             return temp_path
         except Exception as e:
