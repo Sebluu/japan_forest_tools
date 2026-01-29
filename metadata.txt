@@ -1,0 +1,44 @@
+[general]
+name=Japan Forest Tools
+qgisMinimumVersion=3.0
+description=Download and visualize Japanese forest data (Forest Agency open data, prefectural forest maps, road networks). 日本の森林データ（林野庁オープンデータ、都道府県森林計画図、林道データ等）のダウンロード・可視化ツール。
+version=1.0.0
+author=link-field
+email=saito@link-field.jp
+
+about=Japan Forest Tools provides easy access to Japanese forest-related open data.
+
+    Features:
+    - Download Forest Agency open data (tree species, DCHM, DEM, CS relief map)
+    - Load prefectural forest planning maps
+    - Load road network data (national land information)
+    - Load forest road survey app results (Shapefile)
+    - Auto-styling for forest data visualization
+
+    日本の森林関連オープンデータに簡単にアクセスできるプラグインです。
+    - 林野庁オープンデータ（樹種、DCHM、DEM、CS立体図等）
+    - 都道府県森林計画図
+    - 道路ネットワークデータ（国土数値情報）
+    - 林道調査アプリ成果（Shapefile）の読み込み
+    - 森林データの自動スタイリング
+
+tracker=https://github.com/akitaneko1127/japan_forest_tools/issues
+repository=https://github.com/akitaneko1127/japan_forest_tools
+homepage=https://link-field.jp/
+
+tags=forest,forestry,japan,rinnya,tree,dem,dchm,road,林業,森林,林野庁
+
+category=Vector
+icon=icon.png
+
+experimental=False
+deprecated=False
+hasProcessingProvider=no
+server=False
+
+changelog=Version 1.0.0 (2026-01-28):
+    - Initial release
+    - Forest Agency open data download
+    - Prefectural forest map support
+    - Road network data loading
+    - Forest road survey data import
